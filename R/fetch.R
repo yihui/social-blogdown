@@ -30,6 +30,7 @@ bsky_login = function() {
 }
 
 jwt = bsky_login()
+excluded_authors = c('bitwacker.com', 'gp-pulipaka.bsky.social')
 
 if (!file.exists(f <- 'R/keywords.csv')) writeLines('query,since,limit', f)
 m = read.csv(f, colClasses = c('character', 'character', 'integer'))
@@ -42,18 +43,20 @@ search_bsky = function(query, since = 0, limit = 0) {
   if (limit <= 0) {
     since = if (since <= 0) as.Date(0) else strptime(since, fmt, tz = 'UTC') + 1
     since = format(since, fmt, tz = 'UTC')
-    extra = '&limit=100'
+    extra = '&sort=recent&limit=100'
     until = NULL
   } else {
     until = format(Sys.time() - 7 * 24 * 3600, '%Y-%m-%dT%H:%M:%SZ', tz = 'UTC')
     if (since <= 0) since = '1970-01-01T00:00:00Z'
     if (strptime(since, fmt, tz = 'UTC') >= strptime(until, fmt, tz = 'UTC'))
       return(list(posts = NULL, until = NULL))
-    extra = paste0('&sort=latest&until=', until)
+    extra = paste0('&sort=recent&until=', until)
   }
+  excluded = vapply(excluded_authors, utils::URLencode, character(1), reserved = TRUE)
   u = sprintf(
-    'https://bsky.social/xrpc/app.bsky.feed.searchPosts?q=%s&since=%s%s',
-    utils::URLencode(query, reserved = TRUE), since, extra
+    'https://bsky.social/xrpc/app.bsky.feed.searchPostsV2?query=%s&since=%s&allTime=true%s%s',
+    utils::URLencode(query, reserved = TRUE), since,
+    paste0('&excludeAuthors=', excluded, collapse = ''), extra
   )
   h = curl::new_handle()
   curl::handle_setheaders(h, Authorization = paste('Bearer', jwt))
