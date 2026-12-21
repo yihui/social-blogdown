@@ -39,33 +39,57 @@ ids = NULL  # ids of posts that have already been included
 
 search_bsky = function(query, since = 0, limit = 0) {
   extra = ''; fmt = '%Y-%m-%dT%H:%M:%OSZ'
-  since = if (since <= 0) as.Date(0) else strptime(since, fmt, tz = 'UTC') + 1  # offset by 1 sec
-  since = format(since, fmt)
-  if (limit <= 0) limit = 100 else {
-    # retrieve posts before the last 7 days
-    extra = paste0('&sort=top&&until=', format(Sys.time() - 7 * 24 * 3600, fmt))
+  if (limit <= 0) {
+    since = if (since <= 0) as.Date(0) else strptime(since, fmt, tz = 'UTC') + 1
+    since = format(since, fmt, tz = 'UTC')
+    extra = '&limit=100'
+    until = NULL
+  } else {
+    until = format(Sys.time() - 7 * 24 * 3600, '%Y-%m-%dT%H:%M:%SZ', tz = 'UTC')
+    if (since <= 0) since = '1970-01-01T00:00:00Z'
+    if (strptime(since, fmt, tz = 'UTC') >= strptime(until, fmt, tz = 'UTC'))
+      return(list(posts = NULL, until = NULL))
+    extra = paste0('&sort=latest&until=', until)
   }
   u = sprintf(
-    'https://bsky.social/xrpc/app.bsky.feed.searchPosts?q=%s&since=%s&limit=%d%s',
-    utils::URLencode(query, reserved = TRUE), since, limit, extra
+    'https://bsky.social/xrpc/app.bsky.feed.searchPosts?q=%s&since=%s%s',
+    utils::URLencode(query, reserved = TRUE), since, extra
   )
   h = curl::new_handle()
   curl::handle_setheaders(h, Authorization = paste('Bearer', jwt))
-  res = curl::curl_fetch_memory(u, handle = h)
-  if (res$status_code != 200)
-    stop('searchPosts failed (HTTP ', res$status_code, '): ', rawToChar(res$content))
-  jsonlite::fromJSON(rawToChar(res$content))$posts
+  posts = list(); cursor = NULL; cursors = character()
+  repeat {
+    url = if (is.null(cursor)) u else paste0(u, '&cursor=', utils::URLencode(cursor, reserved = TRUE))
+    res = curl::curl_fetch_memory(url, handle = h)
+    if (res$status_code != 200)
+      stop('searchPosts failed (HTTP ', res$status_code, '): ', rawToChar(res$content))
+    if (limit <= 0) return(list(posts = jsonlite::fromJSON(rawToChar(res$content))$posts, until = NULL))
+    page = jsonlite::fromJSON(rawToChar(res$content), simplifyVector = FALSE)
+    posts = c(posts, page$posts)
+    cursor = page$cursor
+    if (is.null(cursor) || !nzchar(cursor)) break
+    if (cursor %in% cursors) stop('searchPosts returned a repeated cursor')
+    cursors = c(cursors, cursor)
+  }
+  if (length(posts)) {
+    posts = posts[!duplicated(vapply(posts, function(p) p$uri, character(1)))]
+    posts = jsonlite:::simplify(posts)
+  }
+  list(posts = posts, until = until)
 }
 
 for (i in seq_len(NROW(m))) {
   q = m[i, 'query']
-  s = search_bsky(q, m[i, 'since'], m[i, 'limit'])
+  result = search_bsky(q, m[i, 'since'], m[i, 'limit'])
+  s = result$posts
+  if (!is.null(result$until)) m[i, 'since'] = result$until
   if (NROW(s) == 0) next
   s = s[!basename(s$uri) %in% ids, ]
   if (NROW(s) == 0) next
-  s = s[order(s$likeCount, decreasing = TRUE), ]
+  s = s[order(s$likeCount, decreasing = TRUE), , drop = FALSE]
+  if (m[i, 'limit'] > 0) s = head(s, m[i, 'limit'])
   id = basename(s$uri); ids = c(ids, id)
-  m[i, 'since'] = max(s$indexedAt)  # update 'since' for newer results next time
+  if (m[i, 'limit'] <= 0) m[i, 'since'] = max(s$indexedAt)
   h = s$author$handle
   b = s$record$text
   b = gsub('```', '\\`\\`\\`', b, fixed = TRUE)
