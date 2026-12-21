@@ -1,7 +1,7 @@
 baseurl = "https://t.yihui.org/"
 title = "Yihui's Social Feeds"
 author = "Yihui Xie"
-languagecode = "en"
+locale = "en"
 theme = "hugo-xmin"
 
 [pagination]
